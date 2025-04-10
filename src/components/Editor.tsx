@@ -8,6 +8,8 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { CircleProgress } from "@/components/ui/circle-progress"
 import Image from 'next/image'
+import { MediaUploader } from './MediaUploader';
+import { DateTime } from 'luxon';
 
 // Counter Module Class
 class Counter {
@@ -73,45 +75,74 @@ export default function RetroTwitterEditor() {
   const [isOverLimit, setIsOverLimit] = useState(false);
   const [platforms, setPlatforms] = useState({
     twitter: true,
-    bluesky: true,
-    threads: true,
+    bluesky: true
   });
   const [isPosting, setIsPosting] = useState(false);
   const [postStatus, setPostStatus] = useState<{
     [key: string]: 'idle' | 'loading' | 'success' | 'error'
   }>({
     twitter: 'idle',
-    bluesky: 'idle',
-    threads: 'idle',
+    bluesky: 'idle'
   });
   const [progress, setProgress] = useState({
     twitter: { count: 0, limit: 280, percentage: 0 },
-    bluesky: { count: 0, limit: 300, percentage: 0 },
-    threads: { count: 0, limit: 500, percentage: 0 },
+    bluesky: { count: 0, limit: 300, percentage: 0 }
   });
+  const [selectedMedia, setSelectedMedia] = useState<File[]>([]);
+  const [mediaUploadError, setMediaUploadError] = useState<string | null>(null);
+  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
+  const [scheduledTime, setScheduledTime] = useState<DateTime | null>(null);
 
-  const MAX_LIMIT = 500;
+  const MAX_LIMIT = 300; 
   const TWITTER_LIMIT = 280;
   const BLUESKY_LIMIT = 300;
 
   const handleTextChange = (count: number) => {
     setProgress({
       twitter: { count, limit: TWITTER_LIMIT, percentage: (count / TWITTER_LIMIT) * 100 },
-      bluesky: { count, limit: BLUESKY_LIMIT, percentage: (count / BLUESKY_LIMIT) * 100 },
-      threads: { count, limit: MAX_LIMIT, percentage: (count / MAX_LIMIT) * 100 },
+      bluesky: { count, limit: BLUESKY_LIMIT, percentage: (count / BLUESKY_LIMIT) * 100 }
     });
     setIsOverLimit(count > MAX_LIMIT);
   };
 
+  const handleMediaSelect = async (files: File[]) => {
+    setMediaUploadError(null);
+    
+    // Validate file types and sizes
+    const invalidFiles = files.filter(file => {
+      const isImage = file.type.startsWith('image/');
+      const isVideo = file.type.startsWith('video/');
+      const isValidSize = file.size <= 50 * 1024 * 1024; // 50MB max
+      return !(isImage || isVideo) || !isValidSize;
+    });
+
+    if (invalidFiles.length > 0) {
+      setMediaUploadError('Some files were invalid. Please only upload images or videos under 50MB.');
+      return;
+    }
+
+    setSelectedMedia(prev => [...prev, ...files]);
+  };
+
+  const handleMediaRemove = (index: number) => {
+    setSelectedMedia(prev => prev.filter((_, i) => i !== index));
+  };
+
   const handlePost = async () => {
     if (!editorRef.current?.quill) return;
+    setMediaUploadError(null);
 
     const quill = editorRef.current.quill;
     const text = quill.getText().trim();
     
-    if (!text) return;
+    if (!text && selectedMedia.length === 0) {
+      setMediaUploadError('Please enter some text or add media to post.');
+      return;
+    }
 
     setIsPosting(true);
+    setIsUploadingMedia(true);
+
     const selectedPlatforms = Object.entries(platforms)
       .filter(([_, isSelected]) => isSelected)
       .map(([platform]) => platform);
@@ -119,20 +150,30 @@ export default function RetroTwitterEditor() {
     if (selectedPlatforms.length === 0) {
       alert('Please select at least one platform');
       setIsPosting(false);
+      setIsUploadingMedia(false);
       return;
     }
 
     try {
+      // Handle immediate post
+      const formData = new FormData();
+      formData.append('content', text.toString());
+      
+      if (selectedMedia.length > 0) {
+        console.log(`Attaching ${selectedMedia.length} media files`);
+        selectedMedia.forEach((file, index) => {
+          formData.append('media', file);
+          console.log(`Attached media file ${index + 1}:`, file.name);
+        });
+      }
+
       const postPromises = selectedPlatforms.map(async (platform) => {
         setPostStatus(prev => ({ ...prev, [platform]: 'loading' }));
         try {
           console.log(`Posting to ${platform}...`);
           const response = await fetch(`/api/postTo${platform.charAt(0).toUpperCase() + platform.slice(1)}`, {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ content: text }),
+            body: formData,
           });
 
           const result = await response.json();
@@ -159,27 +200,72 @@ export default function RetroTwitterEditor() {
       
       if (Object.values(postStatus).some(status => status === 'success')) {
         quill.setText('');
+        setSelectedMedia([]);
       }
     } catch (error) {
       console.error('Error posting:', error);
+      selectedPlatforms.forEach(platform => {
+        setPostStatus(prev => ({ ...prev, [platform]: 'error' }));
+      });
     } finally {
       setIsPosting(false);
+      setIsUploadingMedia(false);
     }
   };
 
   return (
     <div className="bg-white rounded-xl border border-gray-200/75 shadow-sm hover:shadow-md transition-shadow duration-200">
       <div className="p-6">
-        <div className="mb-6">
+        <div className="flex flex-col gap-4 p-4 border rounded-lg">
           <QuillNoSSR
             forwardedRef={editorRef}
             onTextChange={handleTextChange}
             className="prose max-w-none focus:outline-none"
           />
-        </div>
 
-        <div className="space-y-4">
-          <div className="flex flex-col divide-y divide-gray-100">
+          {/* Temporarily disable scheduling UI
+          <div className="flex items-center space-x-4">
+            <div className="flex-1">
+              <Label htmlFor="schedule-time">Schedule Post (Optional)</Label>
+              <input
+                id="schedule-time"
+                type="datetime-local"
+                className="w-full px-3 py-2 border rounded-md"
+                min={DateTime.now().toFormat("yyyy-MM-dd'T'HH:mm")}
+                onChange={(e) => {
+                  if (!e.target.value) {
+                    setScheduledTime(null);
+                    return;
+                  }
+                  const dt = DateTime.fromISO(e.target.value);
+                  if (dt < DateTime.now()) {
+                    alert('Please select a future date and time');
+                    return;
+                  }
+                  setScheduledTime(dt.isValid ? dt : null);
+                }}
+                value={scheduledTime?.toFormat("yyyy-MM-dd'T'HH:mm") || ''}
+              />
+            </div>
+          </div>
+          */}
+
+          <div className="mb-6">
+            <MediaUploader
+              onMediaSelect={handleMediaSelect}
+              onMediaRemove={handleMediaRemove}
+              selectedFiles={selectedMedia}
+              maxFiles={4}
+            />
+            {mediaUploadError && (
+              <p className="mt-2 text-sm text-red-600">{mediaUploadError}</p>
+            )}
+            {isUploadingMedia && (
+              <p className="mt-2 text-sm text-blue-600">Uploading media...</p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4">
             {Object.entries(platforms).map(([platform, isEnabled]) => (
               <div key={platform} className="flex items-center justify-between py-3 first:pt-0 last:pb-0">
                 <div className="flex items-center space-x-3">
@@ -205,15 +291,6 @@ export default function RetroTwitterEditor() {
                       <Image
                         src="/Bluesky_Logo.svg"
                         alt="Bluesky Logo"
-                        width={16}
-                        height={16}
-                        className="object-contain"
-                      />
-                    )}
-                    {platform === 'threads' && (
-                      <Image
-                        src="/Threads_(app)_logo.svg.png"
-                        alt="Threads Logo"
                         width={16}
                         height={16}
                         className="object-contain"
